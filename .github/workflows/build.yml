@@ -1,0 +1,103 @@
+name: build
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Choose the version
+        shell: pwsh
+        run: |
+          $version = "0.0.0"
+          if ($env:GITHUB_REF -like "refs/tags/*") {
+            if ($env:GITHUB_REF_NAME -notmatch '^v(\d+\.\d+\.\d+)$') {
+              throw "Tag $env:GITHUB_REF_NAME is not of the form v1.2.3"
+            }
+            $version = $Matches[1]
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Build
+        shell: cmd
+        run: scripts\build.bat %VERSION%
+
+      - name: Test
+        shell: cmd
+        run: scripts\test.bat
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: qwerty-fr
+          path: build/qwerty-fr.msi
+          if-no-files-found: error
+
+  install:
+    name: Install on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: qwerty-fr
+
+      - name: Install, repair and uninstall
+        shell: powershell
+        run: scripts\test-setup.ps1 -Msi qwerty-fr.msi
+
+      - name: Replace release 0.7.3 of the original project
+        if: matrix.os == 'windows-latest'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          Invoke-WebRequest -UseBasicParsing -OutFile legacy.zip `
+            "https://github.com/qwerty-fr/qwerty-fr/releases/download/v0.7.3/qwerty-fr_0.7.3_windows.zip"
+          if ((Get-FileHash legacy.zip).Hash -ne "28D4D20E9669A6F532ECFBF80BB86122B6DB2B325D9F8F68D4576EB5FCC888E8") {
+            throw "Release 0.7.3 is not the expected file"
+          }
+          Expand-Archive legacy.zip legacy
+          scripts\test-setup.ps1 -Msi qwerty-fr.msi -LegacyMsi legacy\qwertyfr_amd64.msi
+
+  release:
+    name: Release
+    needs: install
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: qwerty-fr
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" qwerty-fr.msi --verify-tag --generate-notes

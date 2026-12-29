@@ -1,0 +1,5 @@
+* text=auto
+*.bat text eol=crlf
+*.yml text eol=lf
+# UTF-16, which Git would corrupt when converting line endings.
+*.klc binary
